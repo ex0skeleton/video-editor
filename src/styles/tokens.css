@@ -1,0 +1,118 @@
+/* ==========================================================================
+ * FrostCut Studio — Design Tokens (Dark Frost Glassmorphism)
+ * Tuned for high WCAG AA/AAA text legibility over translucent glass surfaces.
+ * ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* Core Canvas & Ambient Surfaces */
+  --bg-canvas: #080a0f;
+  --bg-stage: #05070b;
+  --bg-subtle: rgba(255, 255, 255, 0.035);
+
+  /* Frosted Glass Surfaces — dark tinted for guaranteed >= 4.5:1 contrast */
+  --glass-bg: rgba(15, 19, 28, 0.76);
+  --glass-bg-strong: rgba(19, 24, 35, 0.88);
+  --glass-bg-card: rgba(25, 31, 45, 0.68);
+  --glass-bg-hover: rgba(36, 45, 65, 0.78);
+  --glass-blur: blur(14px) saturate(125%);
+  --glass-blur-heavy: blur(22px) saturate(140%);
+
+  /* Borders & Specular Highlights */
+  --border-subtle: rgba(255, 255, 255, 0.085);
+  --border-medium: rgba(255, 255, 255, 0.14);
+  --border-focus: #38bdf8;
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-glass: 0 10px 30px -10px rgba(0, 0, 0, 0.65);
+
+  /* High-Contrast Typography */
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-disabled: #64748b;
+
+  /* Brand & Semantic Accents (Matches Screenshot Cyan/Blue) */
+  --accent-primary: #0ea5e9;
+  --accent-primary-hover: #38bdf8;
+  --accent-primary-strong: #0284c7;
+  --accent-soft: rgba(14, 165, 233, 0.16);
+  --accent-border: rgba(56, 189, 248, 0.42);
+
+  /* Track Colors */
+  --track-video: rgba(14, 165, 233, 0.24);
+  --track-video-border: rgba(56, 189, 248, 0.55);
+  --track-overlay: rgba(168, 85, 247, 0.24);
+  --track-overlay-border: rgba(192, 132, 252, 0.55);
+  --track-text: rgba(245, 158, 11, 0.24);
+  --track-text-border: rgba(251, 191, 36, 0.55);
+  --track-audio: rgba(16, 185, 129, 0.22);
+  --track-audio-border: rgba(52, 211, 153, 0.52);
+
+  /* Status Colors (Paired with icons per WCAG 1.4.1) */
+  --status-success: #34d399;
+  --status-success-bg: rgba(16, 185, 129, 0.16);
+  --status-warning: #fbbf24;
+  --status-warning-bg: rgba(245, 158, 11, 0.16);
+  --status-error: #f87171;
+  --status-error-bg: rgba(239, 68, 68, 0.18);
+  --status-info: #38bdf8;
+  --status-info-bg: rgba(14, 165, 233, 0.18);
+
+  /* Layout Metrics */
+  --topbar-height: 48px;
+  --rail-width: 54px;
+  --drawer-width: 310px;
+  --inspector-width: 296px;
+  --timeline-height: 270px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 9999px;
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Brand-consistent native form accents */
+  accent-color: var(--accent-primary);
+}
+
+/* Reduced transparency / potato optimization mode disables expensive GPU backdrop blurs */
+html.low-fx-glass {
+  --glass-bg: rgba(16, 20, 29, 0.96);
+  --glass-bg-strong: rgba(20, 25, 36, 0.98);
+  --glass-bg-card: rgba(25, 31, 44, 0.94);
+  --glass-blur: none;
+  --glass-blur-heavy: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-bg: rgba(16, 20, 29, 0.96);
+    --glass-bg-strong: rgba(20, 25, 36, 0.98);
+    --glass-blur: none;
+    --glass-blur-heavy: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border-subtle: rgba(255, 255, 255, 0.24);
+    --border-medium: rgba(255, 255, 255, 0.36);
+    --text-muted: #cbd5e1;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --glass-bg: Canvas;
+    --glass-bg-strong: Canvas;
+    --glass-bg-card: Canvas;
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --border-subtle: ButtonBorder;
+    --border-medium: ButtonBorder;
+    --accent-primary: Highlight;
+  }
+}

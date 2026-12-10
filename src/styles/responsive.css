@@ -1,0 +1,100 @@
+/* ==========================================================================
+ * FrostCut Studio — Mobile & Tablet Responsive Overrides
+ * Keeps editing smooth on phones, tablets, and small laptop screens.
+ * ========================================================================== */
+
+.mobile-panel-switcher {
+  display: none;
+}
+
+@media (max-width: 1080px) {
+  .workspace-main.has-inspector {
+    grid-template-columns: minmax(240px, 310px) minmax(0, 1fr) 260px;
+  }
+}
+
+@media (max-width: 860px) {
+  .app-shell {
+    grid-template-rows: var(--topbar-height) minmax(0, 1fr) 235px;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 4px;
+    gap: 6px;
+  }
+
+  .mobile-panel-switcher {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  .workspace-main,
+  .workspace-main.has-inspector {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    position: relative;
+  }
+
+  /* On mobile, user toggles smoothly between Preview, Tools Drawer, and Inspector */
+  .workspace-main[data-mobile-view='preview'] .left-workbench,
+  .workspace-main[data-mobile-view='preview'] .inspector-panel {
+    display: none;
+  }
+
+  .workspace-main[data-mobile-view='tools'] .preview-stage-card,
+  .workspace-main[data-mobile-view='tools'] .inspector-panel {
+    display: none;
+  }
+
+  .workspace-main[data-mobile-view='inspector'] .left-workbench,
+  .workspace-main[data-mobile-view='inspector'] .preview-stage-card {
+    display: none;
+  }
+
+  .left-workbench {
+    grid-template-columns: 46px minmax(0, 1fr);
+  }
+
+  .preview-transport {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .timeline-toolbar {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    max-inline-size: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  :root {
+    --topbar-height: 44px;
+  }
+
+  .hide-on-xs {
+    display: none !important;
+  }
+
+  .app-shell {
+    grid-template-rows: var(--topbar-height) minmax(0, 1fr) 210px;
+  }
+
+  .topbar-header {
+    padding-inline: 8px !important;
+    gap: 6px !important;
+  }
+
+  .topbar-project-btn {
+    display: none;
+  }
+
+  .topbar-export-btn {
+    padding: 5px 8px !important;
+    font-size: 11.5px !important;
+  }
+}
