@@ -114,9 +114,20 @@ export function TimelineClip({ clip, locked, timelineZoom }: TimelineClipProps) 
     window.addEventListener('pointerup', onUp);
   };
 
-  const waveform = clip.denoisedActive && clip.denoisedWaveform
+  const fullWaveform = clip.denoisedActive && clip.denoisedWaveform
     ? clip.denoisedWaveform
     : asset?.waveform;
+
+  const assetDur = Math.max(0.1, asset?.duration || clip.duration);
+  const waveform = fullWaveform && fullWaveform.length > 0
+    ? (() => {
+        const startRatio = Math.max(0, Math.min(1, clip.sourceOffset / assetDur));
+        const endRatio = Math.max(startRatio + 0.02, Math.min(1, (clip.sourceOffset + clip.duration * clip.speed) / assetDur));
+        const i0 = Math.floor(startRatio * fullWaveform.length);
+        const i1 = Math.max(i0 + 1, Math.ceil(endRatio * fullWaveform.length));
+        return fullWaveform.slice(i0, i1);
+      })()
+    : undefined;
 
   return (
     <div

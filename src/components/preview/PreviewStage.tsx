@@ -39,6 +39,9 @@ export function PreviewStage() {
 
   const [viewportScale, setViewportScale] = useState<'fit' | '50%' | '100%'>('fit');
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const offscreenRef = useRef<HTMLCanvasElement | null>(null);
+  const renderInFlightRef = useRef(false);
+  const renderDirtyRef = useRef(false);
   const poolRef = useRef<MediaElementPool | null>(null);
   const webglRef = useRef<WebGLEffectsProcessor | null>(null);
   const audioPlayerRef = useRef<TimelineAudioPlayer | null>(null);
@@ -47,6 +50,9 @@ export function PreviewStage() {
   if (!poolRef.current) poolRef.current = new MediaElementPool();
   if (!webglRef.current) webglRef.current = new WebGLEffectsProcessor();
   if (!audioPlayerRef.current) audioPlayerRef.current = new TimelineAudioPlayer();
+  if (!offscreenRef.current && typeof document !== 'undefined') {
+    offscreenRef.current = document.createElement('canvas');
+  }
 
   // Compute preview internal pixel resolution based on Proxy / Potato quality setting
   const targetHeight = useMemo(() => {
@@ -77,37 +83,94 @@ export function PreviewStage() {
     };
   }, []);
 
-  // Render single frame whenever timeline state or currentTime changes
+  // Latest render snapshot for serialized double-buffered rendering (prevents black flicker)
+  const renderParamsRef = useRef({
+    currentTime,
+    tracks,
+    clips,
+    assets,
+    width: canvasDims.width,
+    height: canvasDims.height,
+    useWebGL: settings.useWebGL,
+    previewQuality: settings.previewQuality,
+    isPlaying,
+    selectedClipId,
+  });
+  renderParamsRef.current = {
+    currentTime,
+    tracks,
+    clips,
+    assets,
+    width: canvasDims.width,
+    height: canvasDims.height,
+    useWebGL: settings.useWebGL,
+    previewQuality: settings.previewQuality,
+    isPlaying,
+    selectedClipId,
+  };
+
+  // Continuous DAW audio sync whenever playhead or timeline clips/tracks change
   useEffect(() => {
-    const canvas = previewCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    audioPlayerRef.current?.sync(currentTime, isPlaying, tracks, clips, assets);
+  }, [currentTime, isPlaying, tracks, clips, assets]);
 
-    let cancelled = false;
-    const preferProxy = settings.previewQuality === 'potato-360p' || settings.previewQuality === 'proxy-540p';
+  // Serialized double-buffered frame render: draws to offscreen canvas first, then blits atomically
+  useEffect(() => {
+    let disposed = false;
 
-    void renderFrame({
-      ctx,
-      width: canvasDims.width,
-      height: canvasDims.height,
-      time: currentTime,
-      tracks,
-      clips,
-      assets,
-      pool: poolRef.current!,
-      webgl: webglRef.current,
-      useWebGL: settings.useWebGL,
-      preferProxy,
-      isPlaying,
-      awaitSeek: !isPlaying,
-      selectedClipId,
-    }).then(() => {
-      if (cancelled) return;
-    });
+    const flushRender = async () => {
+      if (renderInFlightRef.current) {
+        renderDirtyRef.current = true;
+        return;
+      }
+      renderInFlightRef.current = true;
 
+      try {
+        do {
+          renderDirtyRef.current = false;
+          const p = renderParamsRef.current;
+          const visibleCanvas = previewCanvasRef.current;
+          const offscreen = offscreenRef.current;
+          if (!visibleCanvas || !offscreen || disposed) break;
+
+          if (offscreen.width !== p.width || offscreen.height !== p.height) {
+            offscreen.width = p.width;
+            offscreen.height = p.height;
+          }
+          const offCtx = offscreen.getContext('2d');
+          const visCtx = visibleCanvas.getContext('2d');
+          if (!offCtx || !visCtx) break;
+
+          const preferProxy = p.previewQuality === 'potato-360p' || p.previewQuality === 'proxy-540p';
+          await renderFrame({
+            ctx: offCtx,
+            width: p.width,
+            height: p.height,
+            time: p.currentTime,
+            tracks: p.tracks,
+            clips: p.clips,
+            assets: p.assets,
+            pool: poolRef.current!,
+            webgl: webglRef.current,
+            useWebGL: p.useWebGL,
+            preferProxy,
+            isPlaying: p.isPlaying,
+            awaitSeek: !p.isPlaying,
+            selectedClipId: p.selectedClipId,
+          });
+
+          if (!disposed) {
+            visCtx.drawImage(offscreen, 0, 0, p.width, p.height);
+          }
+        } while (renderDirtyRef.current && !disposed);
+      } finally {
+        renderInFlightRef.current = false;
+      }
+    };
+
+    void flushRender();
     return () => {
-      cancelled = true;
+      disposed = true;
     };
   }, [
     currentTime,
@@ -130,11 +193,9 @@ export function PreviewStage() {
   useEffect(() => {
     if (!isPlaying) {
       audioPlayerRef.current?.stop();
+      poolRef.current?.pauseAll();
       return;
     }
-
-    const { tracks: tr, clips: cl, assets: as } = latestStateRef.current;
-    void audioPlayerRef.current?.startPlayback(latestStateRef.current.currentTime, tr, cl, as);
 
     let rafId = 0;
     let lastPerf = performance.now();
@@ -143,7 +204,8 @@ export function PreviewStage() {
       latestStateRef.current.settings.previewQuality === 'potato-360p' ? 1000 / 24 : 0;
 
     const tick = (now: number) => {
-      const dt = (now - lastPerf) / 1000;
+      const rawDt = (now - lastPerf) / 1000;
+      const dt = Math.min(0.1, Math.max(0, rawDt));
       lastPerf = now;
 
       if (minFrameMs > 0 && now - lastFrameRender < minFrameMs) {
@@ -167,6 +229,7 @@ export function PreviewStage() {
     return () => {
       cancelAnimationFrame(rafId);
       audioPlayerRef.current?.stop();
+      poolRef.current?.pauseAll();
     };
   }, [isPlaying, setCurrentTime, setIsPlaying]);
 

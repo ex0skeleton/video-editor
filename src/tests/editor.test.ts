@@ -3,9 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { evaluateClipAtTime, interpolateKeyframeProperty, applyEasing } from '../core/engine/keyframeEngine';
 import { evaluateTextAnimation } from '../core/engine/compositor';
 import { formatRulerTick, formatSrtTime, formatTimecode, getCanvasDimensions } from '../core/utils/timecode';
-import { encodeWavBlob } from '../core/engine/audioEngine';
+import { encodeWavBlob, TimelineAudioPlayer } from '../core/engine/audioEngine';
 import { loadSectionWithNotice } from '../core/utils/lazyLoader';
-import { TimelineClip, createDefaultEffects, createDefaultTransform } from '../core/types/editor';
+import { MediaAsset, TimelineClip, Track, createDefaultEffects, createDefaultTransform } from '../core/types/editor';
 
 function makeDummyClip(): TimelineClip {
   return {
@@ -163,5 +163,110 @@ describe('Lazy Loader & Failure Notifications', () => {
         retryAction: expect.any(Function),
       })
     );
+  });
+});
+
+describe('TimelineAudioPlayer DAW Sync (Cut & Post-Cut Playback)', () => {
+  it('stops audio during cut gaps and resumes at exact sourceOffset for post-cut clips', () => {
+    const startedCalls: Array<{ when: number; offset: number; dur: number }> = [];
+    const stoppedCount = { value: 0 };
+
+    const mockGain = {
+      gain: { setValueAtTime: vi.fn(), setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+
+    const mockAudioCtx = {
+      state: 'running',
+      currentTime: 10,
+      destination: {},
+      resume: vi.fn(async () => {}),
+      createGain: vi.fn(() => mockGain),
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        playbackRate: { value: 1 },
+        onended: null as null | (() => void),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn((when: number, offset: number, dur: number) => {
+          startedCalls.push({ when, offset, dur });
+        }),
+        stop: vi.fn(() => {
+          stoppedCount.value += 1;
+        }),
+      })),
+    };
+
+    (window as unknown as { AudioContext: unknown }).AudioContext = vi.fn(() => mockAudioCtx);
+
+    const tracks: Track[] = [
+      { id: 'track_audio', name: 'Audio', kind: 'audio', muted: false, hidden: false, locked: false },
+    ];
+    const mockBuffer = { duration: 5.0, numberOfChannels: 1, sampleRate: 22050 } as unknown as AudioBuffer;
+    const assets: Record<string, MediaAsset> = {
+      a1: {
+        id: 'a1',
+        name: 'voice.wav',
+        kind: 'audio',
+        src: 'blob:voice',
+        mimeType: 'audio/wav',
+        duration: 5.0,
+        width: 0,
+        height: 0,
+        hasAudio: true,
+        fileSize: 1000,
+        audioBuffer: mockBuffer,
+      },
+    };
+
+    // Simulate a clip split at 1.5s and 3.0s with the middle [1.5s..3.0s] cut out
+    const clips: TimelineClip[] = [
+      {
+        ...makeDummyClip(),
+        id: 'part_left',
+        trackId: 'track_audio',
+        assetId: 'a1',
+        kind: 'audio',
+        startTime: 0,
+        duration: 1.5,
+        sourceOffset: 0,
+      },
+      {
+        ...makeDummyClip(),
+        id: 'part_right',
+        trackId: 'track_audio',
+        assetId: 'a1',
+        kind: 'audio',
+        startTime: 3.0,
+        duration: 2.0,
+        sourceOffset: 3.0,
+      },
+    ];
+
+    const player = new TimelineAudioPlayer();
+
+    // 1. At t = 0.2s: plays part_left starting at offset 0.2s
+    player.sync(0.2, true, tracks, clips, assets);
+    expect(startedCalls.length).toBe(1);
+    expect(startedCalls[0].offset).toBeCloseTo(0.2, 3);
+    expect(startedCalls[0].dur).toBeCloseTo(1.3, 3);
+
+    // 2. Enter cut gap at t = 1.6s: must immediately stop part_left and not start part_right yet
+    mockAudioCtx.currentTime = 11.4;
+    player.sync(1.6, true, tracks, clips, assets);
+    expect(stoppedCount.value).toBe(1);
+    expect(startedCalls.length).toBe(1);
+
+    // 3. Reach existing portion after cut at t = 3.05s: must immediately start part_right at offset 3.05s
+    mockAudioCtx.currentTime = 12.85;
+    player.sync(3.05, true, tracks, clips, assets);
+    expect(startedCalls.length).toBe(2);
+    expect(startedCalls[1].offset).toBeCloseTo(3.05, 3);
+    expect(startedCalls[1].dur).toBeCloseTo(1.95, 3);
+
+    // 4. Pause: must stop active node
+    player.sync(3.2, false, tracks, clips, assets);
+    expect(stoppedCount.value).toBe(2);
   });
 });

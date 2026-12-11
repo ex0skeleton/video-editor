@@ -9,6 +9,7 @@ import { WebGLEffectsProcessor } from './webglEffects';
 export class MediaElementPool {
   private videos = new Map<string, HTMLVideoElement>();
   private images = new Map<string, HTMLImageElement>();
+  private lastFrames = new Map<string, HTMLCanvasElement>();
 
   public getVideo(asset: MediaAsset, preferProxy: boolean): HTMLVideoElement {
     const src = preferProxy && asset.proxySrc ? asset.proxySrc : asset.src;
@@ -37,6 +38,40 @@ export class MediaElementPool {
     return el;
   }
 
+  /**
+   * Snapshots the latest valid decoded video frame so temporary seeks never blink to black.
+   */
+  public cacheVideoFrame(assetId: string, video: HTMLVideoElement): void {
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    if (w <= 0 || h <= 0 || video.readyState < 2 || video.seeking) return;
+
+    let buf = this.lastFrames.get(assetId);
+    if (!buf) {
+      buf = document.createElement('canvas');
+      this.lastFrames.set(assetId, buf);
+    }
+    if (buf.width !== w || buf.height !== h) {
+      buf.width = w;
+      buf.height = h;
+    }
+    const ctx = buf.getContext('2d');
+    ctx?.drawImage(video, 0, 0, w, h);
+  }
+
+  public getLastFrame(assetId: string): HTMLCanvasElement | null {
+    return this.lastFrames.get(assetId) ?? null;
+  }
+
+  public pauseAll(activeVideos?: Set<HTMLVideoElement>): void {
+    for (const v of this.videos.values()) {
+      if (activeVideos && activeVideos.has(v)) continue;
+      if (!v.paused) {
+        v.pause();
+      }
+    }
+  }
+
   public async seekVideoTo(video: HTMLVideoElement, targetTime: number): Promise<void> {
     if (video.readyState < 2) {
       await new Promise<void>((resolve) => {
@@ -48,7 +83,8 @@ export class MediaElementPool {
         setTimeout(done, 600);
       });
     }
-    const clamped = Math.max(0, Math.min(video.duration || targetTime, targetTime));
+    const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : targetTime;
+    const clamped = Math.max(0, Math.min(maxDur, targetTime));
     if (Math.abs(video.currentTime - clamped) < 0.025 && video.readyState >= 2) return;
 
     await new Promise<void>((resolve) => {
@@ -79,6 +115,7 @@ export class MediaElementPool {
     }
     this.videos.clear();
     this.images.clear();
+    this.lastFrames.clear();
   }
 }
 
@@ -347,6 +384,8 @@ export async function renderFrame(opts: RenderFrameOptions): Promise<void> {
     .filter((t) => !t.hidden && t.kind !== 'audio')
     .sort((a, b) => trackOrder[a.kind] - trackOrder[b.kind]);
 
+  const activeVideosThisFrame = new Set<HTMLVideoElement>();
+
   for (const track of visibleTracks) {
     const activeClips = clips.filter(
       (c) =>
@@ -374,27 +413,46 @@ export async function renderFrame(opts: RenderFrameOptions): Promise<void> {
 
         if (clip.kind === 'video') {
           const videoEl = pool.getVideo(asset, preferProxy);
+          activeVideosThisFrame.add(videoEl);
           const sourceTime = clip.sourceOffset + localTime * clip.speed;
+          const maxDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : sourceTime;
+          const targetSrcTime = Math.max(0, Math.min(maxDur, sourceTime));
+
           if (awaitSeek) {
-            await pool.seekVideoTo(videoEl, sourceTime);
+            if (!videoEl.paused) videoEl.pause();
+            await pool.seekVideoTo(videoEl, targetSrcTime);
           } else if (!isPlaying) {
-            if (Math.abs(videoEl.currentTime - sourceTime) > 0.05 && videoEl.readyState >= 1) {
-              videoEl.currentTime = Math.max(0, Math.min(videoEl.duration || sourceTime, sourceTime));
+            if (!videoEl.paused) videoEl.pause();
+            if (!videoEl.seeking && Math.abs(videoEl.currentTime - targetSrcTime) > 0.04 && videoEl.readyState >= 1) {
+              videoEl.currentTime = targetSrcTime;
             }
           } else {
-            // During live playback, gently sync if drift > 0.18s
-            if (videoEl.paused && videoEl.readyState >= 2) {
+            // During live playback: avoid micro-seeking unless drift is significant (> 0.45s),
+            // and never start a new seek while one is already in flight.
+            if (videoEl.playbackRate !== clip.speed) {
               videoEl.playbackRate = clip.speed;
+            }
+            if (!videoEl.seeking && Math.abs(videoEl.currentTime - targetSrcTime) > 0.45 && videoEl.readyState >= 2) {
+              videoEl.currentTime = targetSrcTime;
+            }
+            if (videoEl.paused && videoEl.readyState >= 2 && !videoEl.seeking) {
               void videoEl.play().catch(() => {});
             }
-            if (Math.abs(videoEl.currentTime - sourceTime) > 0.22 && videoEl.readyState >= 2) {
-              videoEl.currentTime = Math.max(0, Math.min(videoEl.duration || sourceTime, sourceTime));
-            }
           }
-          if (videoEl.readyState >= 2) {
+
+          if (videoEl.readyState >= 2 && !videoEl.seeking && videoEl.videoWidth > 0) {
+            pool.cacheVideoFrame(asset.id, videoEl);
             sourceEl = videoEl;
             srcW = videoEl.videoWidth || srcW;
             srcH = videoEl.videoHeight || srcH;
+          } else {
+            // Prevent black blink while seeking by drawing the last valid decoded frame
+            const cached = pool.getLastFrame(asset.id);
+            if (cached) {
+              sourceEl = cached;
+              srcW = cached.width || srcW;
+              srcH = cached.height || srcH;
+            }
           }
         } else {
           const imgEl = pool.getImage(asset);
@@ -555,6 +613,12 @@ export async function renderFrame(opts: RenderFrameOptions): Promise<void> {
         ctx.restore();
       }
     }
+  }
+
+  if (!isPlaying) {
+    pool.pauseAll();
+  } else {
+    pool.pauseAll(activeVideosThisFrame);
   }
 
   ctx.restore();

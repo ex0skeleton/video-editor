@@ -15,6 +15,7 @@ import {
 import { detectHardwareProfile } from '../engine/hardwareProfiler';
 import { HardwareProfile } from '../types/editor';
 import { generateId } from '../utils/timecode';
+import { encodeWavBlob } from '../engine/audioEngine';
 
 interface TimelineSnapshot {
   tracks: Track[];
@@ -413,10 +414,40 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
       recordSnapshot();
       const audioTrack = tracksRef.current.find((tr) => tr.kind === 'audio') || tracksRef.current[tracksRef.current.length - 1];
       const extractedId = generateId('clip');
+
+      // Create an independent WAV audio asset when AudioBuffer is available so the
+      // extracted audio track never depends on re-decoding the video container.
+      let extractedAssetId = target.assetId;
+      if (asset.audioBuffer) {
+        const ch0 = asset.audioBuffer.getChannelData(0);
+        const ch1 = asset.audioBuffer.numberOfChannels > 1 ? asset.audioBuffer.getChannelData(1) : ch0;
+        const wavBlob = encodeWavBlob(
+          asset.audioBuffer.numberOfChannels > 1 ? [ch0, ch1] : [ch0],
+          asset.audioBuffer.sampleRate
+        );
+        const wavUrl = URL.createObjectURL(wavBlob);
+        extractedAssetId = generateId('asset');
+        const wavAsset: MediaAsset = {
+          id: extractedAssetId,
+          name: `${asset.name} (Extracted Audio)`,
+          kind: 'audio',
+          src: wavUrl,
+          mimeType: 'audio/wav',
+          duration: asset.audioBuffer.duration,
+          width: 0,
+          height: 0,
+          hasAudio: true,
+          waveform: asset.waveform,
+          fileSize: wavBlob.size,
+          audioBuffer: asset.audioBuffer,
+        };
+        setAssets((prev) => ({ ...prev, [extractedAssetId]: wavAsset }));
+      }
+
       const audioClip: TimelineClip = {
         id: extractedId,
         trackId: audioTrack.id,
-        assetId: target.assetId,
+        assetId: extractedAssetId,
         kind: 'audio',
         name: `${target.name} (Audio)`,
         startTime: target.startTime,
