@@ -73,6 +73,20 @@ export function generateId(prefix = 'id'): string {
 }
 
 /**
+ * Computes authoritative 1.0x timeline playback position from a wall-clock anchor.
+ * Ensures FPS throttling (e.g. Potato 24fps mode) never slows down or drifts the timeline clock.
+ */
+export function computePlaybackTime(
+  anchorTimelineTime: number,
+  anchorWallMs: number,
+  nowMs: number,
+  speed = 1
+): number {
+  const elapsedSec = Math.max(0, (nowMs - anchorWallMs) / 1000);
+  return anchorTimelineTime + elapsedSec * speed;
+}
+
+/**
  * Cooperative main-thread yield helper (per Modern Web Guidance INP guide).
  */
 export async function yieldToMain(): Promise<void> {

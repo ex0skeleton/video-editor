@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { evaluateClipAtTime, interpolateKeyframeProperty, applyEasing } from '../core/engine/keyframeEngine';
 import { evaluateTextAnimation } from '../core/engine/compositor';
-import { formatRulerTick, formatSrtTime, formatTimecode, getCanvasDimensions } from '../core/utils/timecode';
+import { computePlaybackTime, formatRulerTick, formatSrtTime, formatTimecode, getCanvasDimensions } from '../core/utils/timecode';
 import { encodeWavBlob, TimelineAudioPlayer } from '../core/engine/audioEngine';
 import { loadSectionWithNotice } from '../core/utils/lazyLoader';
 import { MediaAsset, TimelineClip, Track, createDefaultEffects, createDefaultTransform } from '../core/types/editor';
@@ -52,6 +52,17 @@ describe('Timecode & Geometry Utilities', () => {
     expect(getCanvasDimensions('9:16', 1080)).toEqual({ width: 608, height: 1080 });
     expect(getCanvasDimensions('1:1', 720)).toEqual({ width: 720, height: 720 });
     expect(getCanvasDimensions('4:5', 1000)).toEqual({ width: 800, height: 1000 });
+  });
+
+  it('keeps master playback clock at 1.0x even when frames are throttled to 24fps', () => {
+    const anchorTimeline = 1.0;
+    const anchorWall = 1000;
+    const t1 = computePlaybackTime(anchorTimeline, anchorWall, 1042);
+    const t2 = computePlaybackTime(anchorTimeline, anchorWall, 1084);
+    const t3 = computePlaybackTime(anchorTimeline, anchorWall, 2000);
+    expect(t1).toBeCloseTo(1.042, 4);
+    expect(t2).toBeCloseTo(1.084, 4);
+    expect(t3).toBeCloseTo(2.0, 4);
   });
 });
 
@@ -220,7 +231,6 @@ describe('TimelineAudioPlayer DAW Sync (Cut & Post-Cut Playback)', () => {
       },
     };
 
-    // Simulate a clip split at 1.5s and 3.0s with the middle [1.5s..3.0s] cut out
     const clips: TimelineClip[] = [
       {
         ...makeDummyClip(),
@@ -246,26 +256,22 @@ describe('TimelineAudioPlayer DAW Sync (Cut & Post-Cut Playback)', () => {
 
     const player = new TimelineAudioPlayer();
 
-    // 1. At t = 0.2s: plays part_left starting at offset 0.2s
     player.sync(0.2, true, tracks, clips, assets);
     expect(startedCalls.length).toBe(1);
     expect(startedCalls[0].offset).toBeCloseTo(0.2, 3);
     expect(startedCalls[0].dur).toBeCloseTo(1.3, 3);
 
-    // 2. Enter cut gap at t = 1.6s: must immediately stop part_left and not start part_right yet
     mockAudioCtx.currentTime = 11.4;
     player.sync(1.6, true, tracks, clips, assets);
     expect(stoppedCount.value).toBe(1);
     expect(startedCalls.length).toBe(1);
 
-    // 3. Reach existing portion after cut at t = 3.05s: must immediately start part_right at offset 3.05s
     mockAudioCtx.currentTime = 12.85;
     player.sync(3.05, true, tracks, clips, assets);
     expect(startedCalls.length).toBe(2);
     expect(startedCalls[1].offset).toBeCloseTo(3.05, 3);
     expect(startedCalls[1].dur).toBeCloseTo(1.95, 3);
 
-    // 4. Pause: must stop active node
     player.sync(3.2, false, tracks, clips, assets);
     expect(stoppedCount.value).toBe(2);
   });

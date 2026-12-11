@@ -10,6 +10,7 @@ export class MediaElementPool {
   private videos = new Map<string, HTMLVideoElement>();
   private images = new Map<string, HTMLImageElement>();
   private lastFrames = new Map<string, HTMLCanvasElement>();
+  private lastCacheMs = new Map<string, number>();
 
   public getVideo(asset: MediaAsset, preferProxy: boolean): HTMLVideoElement {
     const src = preferProxy && asset.proxySrc ? asset.proxySrc : asset.src;
@@ -39,12 +40,18 @@ export class MediaElementPool {
   }
 
   /**
-   * Snapshots the latest valid decoded video frame so temporary seeks never blink to black.
+   * Snapshots the latest valid decoded video frame (throttled during playback to avoid GC/copy churn)
+   * so temporary seeks never blink to black.
    */
-  public cacheVideoFrame(assetId: string, video: HTMLVideoElement): void {
+  public cacheVideoFrame(assetId: string, video: HTMLVideoElement, force = false): void {
     const w = video.videoWidth;
     const h = video.videoHeight;
     if (w <= 0 || h <= 0 || video.readyState < 2 || video.seeking) return;
+
+    const now = performance.now();
+    const prev = this.lastCacheMs.get(assetId) ?? 0;
+    if (!force && now - prev < 120) return;
+    this.lastCacheMs.set(assetId, now);
 
     let buf = this.lastFrames.get(assetId);
     if (!buf) {
@@ -116,6 +123,7 @@ export class MediaElementPool {
     this.videos.clear();
     this.images.clear();
     this.lastFrames.clear();
+    this.lastCacheMs.clear();
   }
 }
 
@@ -427,21 +435,33 @@ export async function renderFrame(opts: RenderFrameOptions): Promise<void> {
               videoEl.currentTime = targetSrcTime;
             }
           } else {
-            // During live playback: avoid micro-seeking unless drift is significant (> 0.45s),
-            // and never start a new seek while one is already in flight.
-            if (videoEl.playbackRate !== clip.speed) {
-              videoEl.playbackRate = clip.speed;
-            }
-            if (!videoEl.seeking && Math.abs(videoEl.currentTime - targetSrcTime) > 0.45 && videoEl.readyState >= 2) {
+            // During live playback: match video clock smoothly without snapping backward!
+            // If video just entered playback or drifted wildly (> 1.0s, e.g. user clicked ruler), seek once.
+            // For small drifts (0.12s..1.0s), micro-nudge playbackRate so frames never repeat or double-play.
+            const drift = videoEl.currentTime - targetSrcTime;
+            if (!videoEl.seeking && Math.abs(drift) > 1.0 && videoEl.readyState >= 1) {
+              videoEl.currentTime = targetSrcTime;
+            } else if (videoEl.paused && Math.abs(drift) > 0.12 && !videoEl.seeking && videoEl.readyState >= 1) {
               videoEl.currentTime = targetSrcTime;
             }
+
+            if (Math.abs(drift) > 0.12 && Math.abs(drift) <= 1.0) {
+              const nudge = drift > 0 ? 0.96 : 1.04;
+              const targetRate = Number((clip.speed * nudge).toFixed(3));
+              if (Math.abs(videoEl.playbackRate - targetRate) > 0.005) {
+                videoEl.playbackRate = targetRate;
+              }
+            } else if (Math.abs(videoEl.playbackRate - clip.speed) > 0.005) {
+              videoEl.playbackRate = clip.speed;
+            }
+
             if (videoEl.paused && videoEl.readyState >= 2 && !videoEl.seeking) {
               void videoEl.play().catch(() => {});
             }
           }
 
           if (videoEl.readyState >= 2 && !videoEl.seeking && videoEl.videoWidth > 0) {
-            pool.cacheVideoFrame(asset.id, videoEl);
+            pool.cacheVideoFrame(asset.id, videoEl, !isPlaying);
             sourceEl = videoEl;
             srcW = videoEl.videoWidth || srcW;
             srcH = videoEl.videoHeight || srcH;

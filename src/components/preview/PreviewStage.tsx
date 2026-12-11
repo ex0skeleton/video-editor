@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useEditorStore } from '../../core/state/useEditorStore';
 import { AspectRatioPreset, PreviewQualityMode } from '../../core/types/editor';
-import { formatTimecode, getCanvasDimensions } from '../../core/utils/timecode';
+import { computePlaybackTime, formatTimecode, getCanvasDimensions } from '../../core/utils/timecode';
 import { MediaElementPool, renderFrame } from '../../core/engine/compositor';
 import { WebGLEffectsProcessor } from '../../core/engine/webglEffects';
 import { TimelineAudioPlayer } from '../../core/engine/audioEngine';
@@ -40,8 +40,10 @@ export function PreviewStage() {
   const [viewportScale, setViewportScale] = useState<'fit' | '50%' | '100%'>('fit');
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
+  const unmountedRef = useRef(false);
   const renderInFlightRef = useRef(false);
   const renderDirtyRef = useRef(false);
+  const lastLoopEmittedTimeRef = useRef(0);
   const poolRef = useRef<MediaElementPool | null>(null);
   const webglRef = useRef<WebGLEffectsProcessor | null>(null);
   const audioPlayerRef = useRef<TimelineAudioPlayer | null>(null);
@@ -76,7 +78,9 @@ export function PreviewStage() {
 
   // Cleanup on unmount
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       audioPlayerRef.current?.stop();
       poolRef.current?.clear();
       webglRef.current?.dispose();
@@ -114,10 +118,9 @@ export function PreviewStage() {
     audioPlayerRef.current?.sync(currentTime, isPlaying, tracks, clips, assets);
   }, [currentTime, isPlaying, tracks, clips, assets]);
 
-  // Serialized double-buffered frame render: draws to offscreen canvas first, then blits atomically
+  // Serialized double-buffered frame render: draws to offscreen canvas first, then blits atomically.
+  // Never cancels mid-frame on currentTime updates (only checks unmountedRef), preventing dropped/repeated frames.
   useEffect(() => {
-    let disposed = false;
-
     const flushRender = async () => {
       if (renderInFlightRef.current) {
         renderDirtyRef.current = true;
@@ -131,7 +134,7 @@ export function PreviewStage() {
           const p = renderParamsRef.current;
           const visibleCanvas = previewCanvasRef.current;
           const offscreen = offscreenRef.current;
-          if (!visibleCanvas || !offscreen || disposed) break;
+          if (!visibleCanvas || !offscreen || unmountedRef.current) break;
 
           if (offscreen.width !== p.width || offscreen.height !== p.height) {
             offscreen.width = p.width;
@@ -159,19 +162,16 @@ export function PreviewStage() {
             selectedClipId: p.selectedClipId,
           });
 
-          if (!disposed) {
+          if (!unmountedRef.current) {
             visCtx.drawImage(offscreen, 0, 0, p.width, p.height);
           }
-        } while (renderDirtyRef.current && !disposed);
+        } while (renderDirtyRef.current && !unmountedRef.current);
       } finally {
         renderInFlightRef.current = false;
       }
     };
 
     void flushRender();
-    return () => {
-      disposed = true;
-    };
   }, [
     currentTime,
     tracks,
@@ -186,7 +186,8 @@ export function PreviewStage() {
     previewCanvasRef,
   ]);
 
-  // Real-time playback loop (throttled FPS in Potato mode to reduce CPU/GPU strain)
+  // Real-time master playback clock: always advances at 1.0x wall-clock time even when
+  // Potato 360p throttles UI/canvas repaints to 24fps, preventing clock drift & double-played frames.
   const latestStateRef = useRef({ currentTime, totalDuration, tracks, clips, assets, settings });
   latestStateRef.current = { currentTime, totalDuration, tracks, clips, assets, settings };
 
@@ -198,29 +199,47 @@ export function PreviewStage() {
     }
 
     let rafId = 0;
-    let lastPerf = performance.now();
+    let anchorWallMs = performance.now();
+    let anchorTimelineTime = latestStateRef.current.currentTime;
+    lastLoopEmittedTimeRef.current = anchorTimelineTime;
+    let prevTickMs = anchorWallMs;
     let lastFrameRender = 0;
-    const minFrameMs =
-      latestStateRef.current.settings.previewQuality === 'potato-360p' ? 1000 / 24 : 0;
 
     const tick = (now: number) => {
-      const rawDt = (now - lastPerf) / 1000;
-      const dt = Math.min(0.1, Math.max(0, rawDt));
-      lastPerf = now;
+      // Detect tab-background pause (> 250ms gap) and preserve smooth time
+      if (now - prevTickMs > 250) {
+        anchorWallMs += (now - prevTickMs) - 16;
+      }
+      prevTickMs = now;
 
+      // Detect external timeline scrub/jump while playing
+      if (Math.abs(latestStateRef.current.currentTime - lastLoopEmittedTimeRef.current) > 0.12) {
+        anchorTimelineTime = latestStateRef.current.currentTime;
+        anchorWallMs = now;
+        lastLoopEmittedTimeRef.current = anchorTimelineTime;
+      }
+
+      const minFrameMs =
+        latestStateRef.current.settings.previewQuality === 'potato-360p' ? 1000 / 24 : 0;
+
+      // Throttle only the repaint/React state commit in Potato mode — NEVER discard elapsed clock time!
       if (minFrameMs > 0 && now - lastFrameRender < minFrameMs) {
         rafId = requestAnimationFrame(tick);
         return;
       }
       lastFrameRender = now;
 
+      const nextTime = computePlaybackTime(anchorTimelineTime, anchorWallMs, now);
       const end = Math.max(0.1, latestStateRef.current.totalDuration);
-      const nextTime = latestStateRef.current.currentTime + dt;
+
       if (nextTime >= end) {
+        lastLoopEmittedTimeRef.current = 0;
         setCurrentTime(0);
         setIsPlaying(false);
         return;
       }
+
+      lastLoopEmittedTimeRef.current = nextTime;
       setCurrentTime(nextTime);
       rafId = requestAnimationFrame(tick);
     };
